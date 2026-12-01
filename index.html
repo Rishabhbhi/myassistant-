@@ -1,0 +1,175 @@
+ 
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>मेरा असिस्टेंट</title>
+<style>
+  body { font-family: sans-serif; margin: 0; background: #f4f4f8; }
+  header { background: #4a3aff; color: white; padding: 14px; display: flex; justify-content: space-between; align-items: center; }
+  #chat { padding: 12px; height: 60vh; overflow-y: auto; }
+  .me, .bot { margin: 8px 0; padding: 10px 14px; border-radius: 14px; max-width: 80%; }
+  .me { background: #4a3aff; color: white; margin-left: auto; }
+  .bot { background: white; }
+  #controls { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px; background: white; display: flex; gap: 8px; }
+  #mic { flex: 1; padding: 16px; font-size: 18px; border: none; border-radius: 12px; background: #4a3aff; color: white; }
+  #mic.on { background: #d62839; }
+  #text { flex: 2; padding: 12px; font-size: 16px; border: 1px solid #ccc; border-radius: 12px; }
+  button.small { padding: 8px 12px; border: none; border-radius: 8px; }
+  #panel { display: none; padding: 12px; background: white; margin: 8px; border-radius: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <b>मेरा असिस्टेंट</b>
+  <div>
+    <button class="small" onclick="showData()">डाटा</button>
+    <button class="small" onclick="showSettings()">Settings</button>
+  </div>
+</header>
+
+<div id="panel"></div>
+<div id="chat"></div>
+
+<div id="controls">
+  <input id="text" placeholder="यहाँ लिखिए...">
+  <button id="mic" onclick="toggleMic()">🎤 बोलिए</button>
+</div>
+
+<script>
+const chat = document.getElementById('chat');
+const panel = document.getElementById('panel');
+const textBox = document.getElementById('text');
+
+// डाटा फ़ोन में सेव होता है
+let data = JSON.parse(localStorage.getItem('data') || '{"expenses":[],"contacts":{}}');
+let history = [];
+
+function saveData() { localStorage.setItem('data', JSON.stringify(data)); }
+
+function addMsg(who, msg) {
+  const d = document.createElement('div');
+  d.className = who;
+  d.textContent = msg;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function speak(msg) {
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(msg);
+  u.lang = 'hi-IN';
+  speechSynthesis.speak(u);
+}
+
+function showSettings() {
+  panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
+  panel.innerHTML = '<p>अपनी Claude API key यहाँ डालिए:</p>' +
+    '<input id="key" type="password" style="width:90%;padding:8px" value="' + (localStorage.getItem('apikey') || '') + '">' +
+    '<br><br><button class="small" onclick="saveKey()">सेव करें</button>';
+}
+function saveKey() {
+  localStorage.setItem('apikey', document.getElementById('key').value.trim());
+  panel.style.display = 'none';
+  addMsg('bot', 'key सेव हो गई।');
+}
+
+function showData() {
+  if (panel.style.display === 'block') { panel.style.display = 'none'; return; }
+  let h = '<b>खर्चे</b><br>';
+  let total = 0;
+  data.expenses.forEach(e => { h += e.item + ': ₹' + e.amount + '<br>'; total += e.amount; });
+  h += '<b>कुल: ₹' + total + '</b><br><br><b>नाम-नंबर</b><br>';
+  for (const n in data.contacts) h += n + ': ' + data.contacts[n] + '<br>';
+  panel.innerHTML = h;
+  panel.style.display = 'block';
+}
+
+// Claude को निर्देश
+const SYSTEM = `तुम रिषभ के पर्सनल असिस्टेंट हो। दोस्त की तरह सरल हिंदी में छोटे जवाब दो, और उसकी रोज़ की परेशानियाँ सुलझाओ।
+अगर वो कोई खर्चा बताए, तो जवाब के आखिर में एक नई लाइन में लिखो: ##EXPENSE|चीज़|रकम
+अगर वो किसी का नाम और नंबर बताए, तो आखिर में नई लाइन में लिखो: ##CONTACT|नाम|नंबर
+अगर वो किसी का नंबर पूछे, तो नीचे दिए डाटा से बताओ।
+अभी तक का डाटा: ` ;
+
+async function ask(userText) {
+  const key = localStorage.getItem('apikey');
+  if (!key) { addMsg('bot', 'पहले Settings में API key डालिए।'); return; }
+  addMsg('me', userText);
+  history.push({ role: 'user', content: userText });
+
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 500,
+        system: SYSTEM + JSON.stringify(data),
+        messages: history
+      })
+    });
+    const j = await res.json();
+    if (j.error) { addMsg('bot', 'गड़बड़: ' + j.error.message); return; }
+    let reply = j.content[0].text;
+    history.push({ role: 'assistant', content: reply });
+
+    // खर्चे और नंबर सेव करना
+    reply.split('\n').forEach(line => {
+      if (line.startsWith('##EXPENSE|')) {
+        const p = line.split('|');
+        data.expenses.push({ item: p[1], amount: parseFloat(p[2]) || 0 });
+        saveData();
+      } else if (line.startsWith('##CONTACT|')) {
+        const p = line.split('|');
+        data.contacts[p[1]] = p[2];
+        saveData();
+      }
+    });
+    reply = reply.split('\n').filter(l => !l.startsWith('##')).join('\n').trim();
+    addMsg('bot', reply);
+    speak(reply);
+  } catch (e) {
+    addMsg('bot', 'नेट या key में कुछ गड़बड़ है।');
+  }
+}
+
+// लिखकर भेजना
+textBox.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && textBox.value.trim()) {
+    ask(textBox.value.trim());
+    textBox.value = '';
+  }
+});
+
+// बोलकर भेजना
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+if (SR) {
+  rec = new SR();
+  rec.lang = 'hi-IN';
+  rec.onresult = e => ask(e.results[0][0].transcript);
+  rec.onend = () => document.getElementById('mic').classList.remove('on');
+}
+function toggleMic() {
+  if (!rec) { addMsg('bot', 'इस ब्राउज़र में बोलना काम नहीं करता, Chrome इस्तेमाल कीजिए।'); return; }
+  speechSynthesis.cancel();
+  document.getElementById('mic').classList.add('on');
+  rec.start();
+}
+
+addMsg('bot', 'नमस्ते! मैं आपका असिस्टेंट हूँ। माइक दबाकर बोलिए।');
+</script>
+</body>
+</html>
+ज़रूरी बातें
+• डाटा फ़ोन के ब्राउज़र में ही सेव होता है। ब्राउज़र का डाटा साफ़ करने पर वो मिट जाएगा।
+• API key आपके फ़ोन में सेव होती है। इस पेज का लिंक किसी को देने से पहले अपनी key कभी उसमें डालकर मत दीजिए, और key किसी से शेयर मत कीजिए।
+• API इस्तेमाल करने पर थोड़े पैसे कटते हैं, इसलिए console.anthropic.com पर क्रेडिट डालना पड़ेगा।
+• ये सीधे ब्राउज़र से API चलाता है, जो सीखने और प्रोजेक्ट के लिए ठीक है। असली प्रोडक्ट बनाने पर key को सर्वर पर छिपाना चाहिए।
